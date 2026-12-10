@@ -1,0 +1,45 @@
+# Les projets Supabase gratuits sont mis en pause après 7 jours sans activité.
+# Ce workflow interroge l'API deux fois par semaine pour que le projet reste éveillé.
+name: Garder Supabase éveillé
+
+on:
+  schedule:
+    # Lundi et jeudi à 08:00 UTC : jamais plus de 4 jours entre deux pings.
+    - cron: "0 8 * * 1,4"
+  workflow_dispatch: # lancement manuel depuis l'onglet Actions
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Interroger l'API Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::Secrets SUPABASE_URL et SUPABASE_ANON_KEY manquants (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+
+          # Garder seulement l'origine, comme lib/supabase.ts (au cas où l'URL contient /rest/v1).
+          origin=$(echo "$SUPABASE_URL" | sed -E 's#^(https?://[^/]+).*#\1#')
+
+          # L'app n'a aucune table : on appelle la racine REST et l'auth. Toute réponse
+          # du projet (même 401/404) compte comme activité ; un 5xx signifie qu'il est
+          # en pause ou injoignable, et le workflow échoue pour qu'on en soit averti.
+          failed=0
+          for path in /rest/v1/ /auth/v1/settings; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+              "$origin$path")
+            echo "$path → HTTP $code"
+            if [ "$code" = "000" ] || [ "$code" -ge 500 ]; then failed=1; fi
+          done
+
+          if [ "$failed" = 1 ]; then
+            echo "::error::Supabase ne répond pas correctement : le projet est peut-être déjà en pause. Réactive-le depuis le dashboard."
+            exit 1
+          fi
